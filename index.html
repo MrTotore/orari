@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Roster to Calendar Converter</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';</script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; background: #f4f4f9; color: #333; }
+        .container { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { margin-top: 0; color: #2c3e50; }
+        .form-group { margin-bottom: 1rem; }
+        label { display: block; margin-bottom: 0.5rem; font-weight: bold; }
+        input[type="text"], input[type="month"], input[type="file"] { width: 100%; padding: 0.5rem; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+        button { background-color: #007bff; color: white; border: none; padding: 0.75rem 1.5rem; border-radius: 4px; cursor: pointer; font-size: 1rem; margin-top: 1rem; }
+        button:hover { background-color: #0056b3; }
+        #status { margin-top: 1rem; padding: 1rem; border-radius: 4px; display: none; }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+        pre { background: #eee; padding: 10px; overflow-x: auto; font-size: 0.9em; }
+        .debug-box { margin-top: 20px; border-top: 1px solid #ddd; padding-top: 10px; }
+        summary { cursor: pointer; color: #555; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Shift PDF to Calendar</h1>
+    <p>Upload your roster PDF to generate an ICS calendar file.</p>
+    
+    <div class="form-group">
+        <label for="pdf-file">1. Select PDF File</label>
+        <input type="file" id="pdf-file" accept=".pdf">
+    </div>
+
+    <div class="form-group">
+        <label for="roster-month">2. Select Month & Year of Roster</label>
+        <input type="month" id="roster-month" required>
+        <small>The PDF usually contains numbers (1, 2, 3...) for days. We need to know which month they belong to.</small>
+    </div>
+
+    <div class="form-group">
+        <label for="employee-name">3. Employee Name (First Last)</label>
+        <input type="text" id="employee-name" placeholder="e.g., Antonio Amato">
+    </div>
+
+    <button onclick="processPDF()">Generate Calendar</button>
+
+    <div id="status"></div>
+
+    <details class="debug-box">
+        <summary>Advanced Debugging (Click to view what the code sees)</summary>
+        <pre id="debug-log">Waiting for input...</pre>
+    </details>
+</div>
+
+<script>
+    // --- DATA MAPPING ---
+    const SHIFTS = {
+        '4o': ['05:55', '13:30'], '5o': ['05:55', '14:30'], '01': ['05:45', '14:20'], '05': ['05:55', '14:30'],
+        '14': ['12:15', '20:50'], '57': ['11:25', '19:00'], '5T': ['13:00', '20:35'], '1M': ['09:30', '18:05'],
+        '2E': ['11:25', '20:00'], '2Q': ['14:00', '22:35'], '3Z': ['07:30', '16:05'], '6E': ['05:30', '13:05'],
+        '6L': ['12:00', '19:35'], '7N': ['15:25', '23:00'], 'B1': ['05:50', '14:25'], 'C': ['07:00', '15:35'],
+        'C*': ['07:00', '14:35'], 'Ce*': ['07:00', '14:35'], 'D': ['08:00', '16:35'], 'D*': ['08:00', '15:35'],
+        'De*': ['08:00', '15:35'], 'E': ['08:30', '17:05'], 'E*': ['08:30', '16:05'], 'EZ': ['10:25', '19:00'],
+        'F': ['09:00', '17:35'], 'F*': ['09:00', '16:35'], 'Fe*': ['09:00', '16:35'], 'F0': ['08:25', '17:00'],
+        'FH': ['08:25', '16:00'], 'G': ['10:00', '18:35'], 'G*': ['10:00', '17:35'], 'G+': ['11:00', '18:35'],
+        'H': ['11:00', '19:30'], 'I': ['12:45', '21:20'], 'I*': ['12:45', '20:20'], 'L': ['13:30', '22:05'],
+        'L*': ['13:30', '21:05'], 'L+': ['14:30', '22:05'], 'M': ['15:00', '23:35'], 'M*': ['15:00', '22:35'],
+        'M+': ['16:00', '23:35'], 'N': ['15:55', '00:30'], 'N+': ['16:55', '00:30'], 'N1': ['16:25', '01:00'],
+        'O': ['16:55', '01:30'], 'RC': ['05:30', '14:05'], 'RG': ['12:00', '20:35'], 'RU': ['05:00', '13:35'],
+        'SR': ['10:45', '19:20'], 'TC': ['06:30', '15:05'], 'TD': ['06:30', '14:05'], 'UD': ['10:25', '18:00'],
+        'US': ['11:30', '19:05'], 'VI': ['11:30', '20:05'], 'XXX': ['00:00', '00:00']
+    };
+
+    const LOCATIONS = {
+        'N1': 'Nomentano 1', 'N2': 'Nomentano 2', 'N3': 'Nomentano 3', 'N4': 'Nomentano 4', 'N5': 'Nomentano 5', 'N6': 'Nomentano 6',
+        'AFP1': 'Foro Italico', 'AFI': 'Foro Italico', '1': 'Teulada 1', '2': 'Teulada 2', '3': 'Teulada 3', '4': 'Teulada 4', '5': 'Teulada 5',
+        'SR1': 'Saxa Rubra 1', 'SR2': 'Saxa Rubra 2', 'SR3': 'Saxa Rubra 3', 'SR4': 'Saxa Rubra 4', 'SR5': 'Saxa Rubra 5 - Rai Sport',
+        'RAN': 'Saxa Rubra - RAI NEWS', 'AUM': 'Montecitorio', 'DISP': 'Disposizione', 'Disp.': 'Disposizione', 'TdV': 'Teatro delle Vittorie',
+        'SE': 'Servizio Esterno', 'MC': 'Media Center', 'QUA': 'Quarantena', 'QUB': 'Quarantena B', 'SEN': 'Senato', 'ES06': 'Esterno 06',
+        'S9A': 'Studio 9A', 'S09': 'Studio 09', 'S12': 'Studio 12', 'S03': 'Studio 03', 'S04': 'Studio 04', 'S07': 'Studio 07',
+        'TG1': 'TG1', 'TG2': 'TG2', 'TG3': 'TG3'
+    };
+
+    function log(msg) {
+        document.getElementById('debug-log').textContent += msg + "\n";
+    }
+
+    async function processPDF() {
+        const fileInput = document.getElementById('pdf-file');
+        const nameInput = document.getElementById('employee-name').value.trim().toUpperCase();
+        const monthInput = document.getElementById('roster-month').value;
+        const statusDiv = document.getElementById('status');
+        const debugArea = document.getElementById('debug-log');
+        
+        debugArea.textContent = ""; // Clear log
+        statusDiv.style.display = 'none';
+
+        if (!fileInput.files[0]) return alert("Please upload a PDF.");
+        if (!nameInput) return alert("Please enter a name.");
+        if (!monthInput) return alert("Please select the roster month.");
+
+        const [year, month] = monthInput.split('-').map(Number);
+        
+        try {
+            log(`Loading PDF... Searching for: ${nameInput}`);
+            const arrayBuffer = await fileInput.files[0].arrayBuffer();
+            const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+            
+            let foundRow = null;
+
+            // Iterate through pages
+            for (let i = 1; i <= pdf.numPages; i++) {
+                log(`Scanning Page ${i}...`);
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                
+                // --- CRITICAL FIX: Sort by Coordinate Y, then X ---
+                // PDF items are often not in reading order. We must group them by Y position.
+                // transform[5] is the Y coordinate (0 is bottom of page in PDF coords).
+                // We use a tolerance (e.g., 5 units) to group items on the "same line".
+                
+                let items = textContent.items.map(item => ({
+                    str: item.str,
+                    x: item.transform[4],
+                    y: item.transform[5], // Note: Y origin is bottom-left usually
+                    width: item.width
+                }));
+
+                // Sort primarily by Y (descending - top to bottom), secondarily by X (left to right)
+                items.sort((a, b) => {
+                    if (Math.abs(a.y - b.y) < 4) { // 4 is tolerance for "same row"
+                        return a.x - b.x;
+                    }
+                    return b.y - a.y; // Descending Y
+                });
+
+                // Group into rows based on Y tolerance
+                const rows = [];
+                let currentRow = [];
+                let currentY = items[0]?.y;
+
+                items.forEach(item => {
+                    if (Math.abs(item.y - currentY) > 4) {
+                        rows.push(currentRow);
+                        currentRow = [];
+                        currentY = item.y;
+                    }
+                    currentRow.push(item);
+                });
+                if (currentRow.length > 0) rows.push(currentRow);
+
+                // Analyze rows to find the name
+                for (let row of rows) {
+                    // Rejoin the text in the row to see if it contains the name
+                    const rowText = row.map(r => r.str).join(' ').toUpperCase();
+                    
+                    // Check for variations (Last First or First Last)
+                    const nameParts = nameInput.split(' ');
+                    const containsName = nameParts.every(part => rowText.includes(part));
+
+                    if (containsName) {
+                        log(`MATCH FOUND on Page ${i}: "${rowText}"`);
+                        foundRow = row;
+                        break;
+                    }
+                }
+                if (foundRow) break;
+            }
+
+            if (!foundRow) {
+                throw new Error(`Could not find name "${nameInput}" in the PDF.`);
+            }
+
+            // --- EXTRACT SHIFTS FROM ROW ---
+            // The row contains the name, then a sequence of codes.
+            // We assume the leftmost items are the name/ID, and the rest are days 1..31
+            
+            // Heuristic: Find where the name ends, then everything after is shift data
+            let events = [];
+            let dayCounter = 1;
+
+            // Filter out the items that actually make up the name
+            // Then iterate remaining items
+            const nameParts = nameInput.split(' ');
+            
+            // Simple approach: Skip items that look like names, process items that look like codes
+            // Or better: Process items from left to right.
+            
+            foundRow.forEach(item => {
+                const text = item.str.trim();
+                if (!text) return;
+
+                // Skip the name parts themselves
+                if (nameInput.includes(text.toUpperCase()) || text.length > 10) return; 
+
+                // Check if this looks like a shift code (from our list)
+                // Split by space in case code and location are in one string like "4o N1"
+                const parts = text.split(/\s+/);
+                
+                // Sometimes "4o" and "N1" are separate PDF items, sometimes one item "4o N1"
+                // This part is tricky. Let's look for valid Shift Codes.
+                
+                // If it's a known shift code
+                let shiftCode = null;
+                let locCode = null;
+
+                // Logic: iterate parts of the string.
+                // 1. Is it a shift?
+                // 2. Is it a location?
+                
+                parts.forEach(p => {
+                    if (SHIFTS[p]) shiftCode = p;
+                    else if (LOCATIONS[p]) locCode = p;
+                    // Special case: "Disp." matches "Disp." key
+                    else if (p === 'Disp.') { shiftCode = 'DISP'; locCode = 'DISP'; } 
+                });
+
+                // If we found a valid shift code, generate event
+                if (shiftCode && shiftCode !== 'XXX') {
+                    // Determine date
+                    // We assume the order of shift items corresponds to Day 1, Day 2, etc.
+                    // THIS IS A WEAKNESS: If the PDF skips empty days, this desyncs.
+                    // ROBUSTNESS FIX: In these grids, usually every day has a cell, even if empty.
+                    // If the text is just a shift code, we increment day? 
+                    // Let's assume the PDF contains column headers 1..31.
+                    // Since we can't read the headers easily, we assume the items found *after* the name are sequential days.
+                    // WARNING: If the parser merged two days into one item, this breaks.
+                    
+                    // Let's refine: We create an event for the current dayCounter.
+                    const times = SHIFTS[shiftCode];
+                    if (times) {
+                        // Create Date Objects
+                        let sTime = times[0];
+                        let eTime = times[1];
+                        
+                        let start = new Date(year, month - 1, dayCounter, parseInt(sTime.split(':')[0]), parseInt(sTime.split(':')[1]));
+                        let end = new Date(year, month - 1, dayCounter, parseInt(eTime.split(':')[0]), parseInt(eTime.split(':')[1]));
+                        
+                        // Handle overnight (ends next day)
+                        if (end < start) {
+                            end.setDate(end.getDate() + 1);
+                        }
+
+                        let locName = locCode && LOCATIONS[locCode] ? LOCATIONS[locCode] : (locCode || '');
+                        let summary = `${shiftCode} ${locName}`;
+
+                        events.push({
+                            start: start,
+                            end: end,
+                            summary: summary,
+                            location: locName
+                        });
+                        
+                        log(`Day ${dayCounter}: Found ${shiftCode} at ${locName}`);
+                    }
+                    dayCounter++;
+                } else if (text === 'RP' || text === 'R' || text === 'Ferie' || text === '.') {
+                    // Placeholders for Rest/Holiday, increment day but no event
+                    dayCounter++;
+                }
+            });
+            
+            if(events.length === 0) {
+                 // Fallback: If we didn't find specific codes, maybe the PDF split them weirdly.
+                 // This usually happens if "4o" is one item and "N1" is another.
+                 // We need to buffer tokens.
+                 log("Refining scan (token buffer method)...");
+                 dayCounter = 1;
+                 events = [];
+                 
+                 // Remove name from row items
+                 const shiftItems = foundRow.filter(i => !nameInput.includes(i.str.toUpperCase()));
+                 
+                 for(let k=0; k < shiftItems.length; k++) {
+                     const txt = shiftItems[k].str.trim();
+                     
+                     // Check if exact match in SHIFTS
+                     if (SHIFTS[txt]) {
+                         // Check next item for location
+                         let locName = "";
+                         let nextTxt = shiftItems[k+1]?.str.trim();
+                         if (nextTxt && LOCATIONS[nextTxt]) {
+                             locName = LOCATIONS[nextTxt];
+                             k++; // Consume next item
+                         }
+                         
+                         // Create Event
+                         const times = SHIFTS[txt];
+                         let start = new Date(year, month - 1, dayCounter, parseInt(times[0].split(':')[0]), parseInt(times[0].split(':')[1]));
+                         let end = new Date(year, month - 1, dayCounter, parseInt(times[1].split(':')[0]), parseInt(times[1].split(':')[1]));
+                         if (end < start) end.setDate(end.getDate() + 1);
+
+                         events.push({
+                            start: start,
+                            end: end,
+                            summary: `${txt} ${locName}`,
+                            location: locName
+                        });
+                        dayCounter++;
+                     } 
+                     // Handle combined "4o N1" in one string
+                     else if (txt.includes(' ')) {
+                         const [s, l] = txt.split(' ');
+                         if (SHIFTS[s]) {
+                             let locName = LOCATIONS[l] || l;
+                             const times = SHIFTS[s];
+                             let start = new Date(year, month - 1, dayCounter, parseInt(times[0].split(':')[0]), parseInt(times[0].split(':')[1]));
+                             let end = new Date(year, month - 1, dayCounter, parseInt(times[1].split(':')[0]), parseInt(times[1].split(':')[1]));
+                             if (end < start) end.setDate(end.getDate() + 1);
+
+                             events.push({
+                                start: start,
+                                end: end,
+                                summary: `${s} ${locName}`,
+                                location: locName
+                            });
+                            dayCounter++;
+                         }
+                     }
+                     // Handle Rest/Empty
+                     else {
+                         // If it's just a location code floating around, ignore.
+                         // If it looks like a placeholder, increment day.
+                         if (txt.length < 5) dayCounter++; 
+                     }
+                 }
+            }
+
+            if (events.length === 0) throw new Error("Row found, but no shift codes could be parsed. Check debug log.");
+
+            generateICS(events);
+            statusDiv.textContent = `Success! Found ${events.length} shifts for ${nameInput}. Downloading ICS...`;
+            statusDiv.className = 'status success';
+            statusDiv.style.display = 'block';
+
+        } catch (err) {
+            console.error(err);
+            statusDiv.textContent = `Error: ${err.message}`;
+            statusDiv.className = 'status error';
+            statusDiv.style.display = 'block';
+            log(`ERROR: ${err.message}`);
+        }
+    }
+
+    function generateICS(events) {
+        let icsContent = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//ShiftParser//EN\n";
+        
+        const formatTime = (date) => date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+
+        events.forEach(ev => {
+            icsContent += "BEGIN:VEVENT\n";
+            icsContent += `DTSTART:${formatTime(ev.start)}\n`;
+            icsContent += `DTEND:${formatTime(ev.end)}\n`;
+            icsContent += `SUMMARY:${ev.summary}\n`;
+            icsContent += `LOCATION:${ev.location}\n`;
+            icsContent += "END:VEVENT\n";
+        });
+
+        icsContent += "END:VCALENDAR";
+
+        const blob = new Blob([icsContent], { type: 'text/calendar' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'roster.ics';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+</script>
+
+</body>
+</html>
